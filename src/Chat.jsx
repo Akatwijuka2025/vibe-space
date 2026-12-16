@@ -1,285 +1,370 @@
 
-
 import React, { useState, useEffect, useRef } from "react";
+import { db } from "./firebase";
+import {
+  collection,
+  doc,
+  setDoc,
+  getDoc,
+  addDoc,
+  query,
+  where,
+  orderBy,
+  onSnapshot,
+  serverTimestamp,
+} from "firebase/firestore";
 import "./Chat.css";
 
-const getCurrentTime = () =>
-  new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-
 export default function Chat() {
-  const [contacts, setContacts] = useState(() => {
-    try {
-      const saved = localStorage.getItem("vibe-space-contacts");
-      const parsed = saved ? JSON.parse(saved) : [];
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
+  // Current user profile persisted on this device
+  const [currentUser, setCurrentUser] = useState(() => {
+    const saved = localStorage.getItem("vibe_user");
+    return saved ? JSON.parse(saved) : null;
   });
 
-  const [activeContactId, setActiveContactId] = useState(() => {
-    return localStorage.getItem("vibe-space-active-contact") || null;
-  });
+  // Registration form state
+  const [nameInput, setNameInput] = useState("");
+  const [usernameInput, setUsernameInput] = useState("");
+  const [authError, setAuthError] = useState("");
+  const [isRegistering, setIsRegistering] = useState(false);
 
-  const [threads, setThreads] = useState(() => {
-    try {
-      const saved = localStorage.getItem("vibe-space-threads");
-      return saved ? JSON.parse(saved) : {};
-    } catch {
-      return {};
-    }
-  });
+  // Contacts & active chat state
+  const [contacts, setContacts] = useState([]);
+  const [activeContact, setActiveContact] = useState(null);
+  const [newContactHandle, setNewContactHandle] = useState("");
+  const [contactError, setContactError] = useState("");
+  const [isAddingContact, setIsAddingContact] = useState(false);
 
-  const [searchQuery, setSearchQuery] = useState("");
-  const [newName, setNewName] = useState("");
-  const [newHandle, setNewHandle] = useState("");
-  const [showAddForm, setShowAddForm] = useState(false);
-  const [inputText, setInputText] = useState("");
+  // Messages state
+  const [messages, setMessages] = useState([]);
+  const [messageText, setMessageText] = useState("");
   const messagesEndRef = useRef(null);
 
-  const activeContact =
-    contacts.find((c) => c.id === activeContactId) || contacts[0] || null;
-
-  const activeMessages = activeContact
-    ? threads[activeContact.id] || []
-    : [];
-
-  useEffect(() => {
-    localStorage.setItem("vibe-space-contacts", JSON.stringify(contacts));
-  }, [contacts]);
-
-  useEffect(() => {
-    if (activeContact) {
-      localStorage.setItem("vibe-space-active-contact", activeContact.id);
-    } else {
-      localStorage.removeItem("vibe-space-active-contact");
-    }
-  }, [activeContact]);
-
-  useEffect(() => {
-    localStorage.setItem("vibe-space-threads", JSON.stringify(threads));
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [threads, activeContactId]);
-
-  const handleAddContact = (e) => {
+  // 1. Register or sign in with a unique @username in Firestore
+  const handleRegister = async (e) => {
     e.preventDefault();
-    const trimmedName = newName.trim();
-    const trimmedHandle = newHandle.trim();
-    if (!trimmedName) return;
+    setAuthError("");
 
-    const created = {
-      id: `contact-${Date.now()}`,
-      name: trimmedName,
-      handle: trimmedHandle || "Direct Contact",
-      createdAt: getCurrentTime()
-    };
+    const cleanHandle = usernameInput.trim().toLowerCase().replace(/^@+/, "");
+    const cleanName = nameInput.trim();
 
-    setContacts((prev) => [created, ...prev]);
-    setActiveContactId(created.id);
-    setNewName("");
-    setNewHandle("");
-    setShowAddForm(false);
+    if (!cleanName || cleanHandle.length < 3) {
+      setAuthError("Enter your name and a username (at least 3 characters).");
+      return;
+    }
+
+    setIsRegistering(true);
+    try {
+      const userRef = doc(db, "users", cleanHandle);
+      const userSnap = await getDoc(userRef);
+
+      const profile = {
+        username: cleanHandle,
+        displayName: userSnap.exists() ? userSnap.data().displayName : cleanName,
+        updatedAt: serverTimestamp(),
+      };
+
+      await setDoc(userRef, profile, { merge: true });
+
+      const localProfile = {
+        username: cleanHandle,
+        displayName: profile.displayName,
+      };
+      localStorage.setItem("vibe_user", JSON.stringify(localProfile));
+      setCurrentUser(localProfile);
+    } catch (err) {
+      console.error("Registration error:", err);
+      setAuthError("Could not connect to database. Check your connection.");
+    } finally {
+      setIsRegistering(false);
+    }
   };
 
-  const handleDeleteContact = (idToDelete) => {
-    setContacts((prev) => prev.filter((c) => c.id !== idToDelete));
-    setThreads((prev) => {
-      const updated = { ...prev };
-      delete updated[idToDelete];
-      return updated;
+  // 2. Listen to saved contacts in Firestore so they sync across devices
+  useEffect(() => {
+    if (!currentUser) return;
+
+    const contactsRef = collection(db, "users", currentUser.username, "contacts");
+    const unsubscribe = onSnapshot(contactsRef, (snapshot) => {
+      const loaded = snapshot.docs.map((d) => d.data());
+      setContacts(loaded);
+      if (!activeContact && loaded.length > 0) {
+        setActiveContact(loaded[0]);
+      }
     });
-    if (activeContact?.id === idToDelete) {
-      setActiveContactId(null);
+
+    return () => unsubscribe();
+  }, [currentUser]);
+
+  // 3. Look up another user by @username in Firestore and save them as a contact
+  const handleAddContact = async (e) => {
+    e.preventDefault();
+    setContactError("");
+
+    const targetHandle = newContactHandle.trim().toLowerCase().replace(/^@+/, "");
+    if (!targetHandle) return;
+
+    if (targetHandle === currentUser.username) {
+      setContactError("You cannot add yourself.");
+      return;
+    }
+
+    setIsAddingContact(true);
+    try {
+      const targetRef = doc(db, "users", targetHandle);
+      const targetSnap = await getDoc(targetRef);
+
+      if (!targetSnap.exists()) {
+        setContactError(`@${targetHandle} not found. Ask them to sign in first!`);
+        return;
+      }
+
+      const targetData = targetSnap.data();
+
+      // Save contact to current user's contact list in Firestore
+      await setDoc(
+        doc(db, "users", currentUser.username, "contacts", targetHandle),
+        {
+          username: targetData.username,
+          displayName: targetData.displayName,
+          addedAt: serverTimestamp(),
+        }
+      );
+
+      // Also add current user to the recipient's contact list so they see incoming chats
+      await setDoc(
+        doc(db, "users", targetHandle, "contacts", currentUser.username),
+        {
+          username: currentUser.username,
+          displayName: currentUser.displayName,
+          addedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+
+      setActiveContact({
+        username: targetData.username,
+        displayName: targetData.displayName,
+      });
+      setNewContactHandle("");
+    } catch (err) {
+      console.error("Add contact error:", err);
+      setContactError("Error adding contact. Try again.");
+    } finally {
+      setIsAddingContact(false);
     }
   };
 
-  const handleSendMessage = (e) => {
+  // Deterministic room ID shared between two usernames regardless of who started the chat
+  const getRoomId = (userA, userB) => [userA, userB].sort().join("_");
+
+  // 4. Listen in real time to messages in the active 1-on-1 room
+  useEffect(() => {
+    if (!currentUser || !activeContact) {
+      setMessages([]);
+      return;
+    }
+
+    const roomId = getRoomId(currentUser.username, activeContact.username);
+    const messagesQuery = query(
+      collection(db, "messages"),
+      where("roomId", "==", roomId),
+      orderBy("createdAt", "asc")
+    );
+
+    const unsubscribe = onSnapshot(
+      messagesQuery,
+      (snapshot) => {
+        const msgs = snapshot.docs.map((d) => ({
+          id: d.id,
+          ...d.data(),
+        }));
+        setMessages(msgs);
+      },
+      (error) => {
+        console.error("Firestore real-time listener error (click link below if index needed):", error);
+      }
+    );
+
+    return () => unsubscribe();
+  }, [currentUser, activeContact]);
+
+  // Auto-scroll to latest message
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages]);
+
+  // 5. Send a message to Firestore
+  const handleSendMessage = async (e) => {
     e.preventDefault();
-    const trimmed = inputText.trim();
-    if (!trimmed || !activeContact) return;
+    const text = messageText.trim();
+    if (!text || !activeContact) return;
 
-    const newMessage = {
-      id: Date.now(),
-      sender: "You",
-      text: trimmed,
-      time: getCurrentTime()
-    };
+    const roomId = getRoomId(currentUser.username, activeContact.username);
+    setMessageText("");
 
-    setThreads((prev) => ({
-      ...prev,
-      [activeContact.id]: [...(prev[activeContact.id] || []), newMessage]
-    }));
-
-    setInputText("");
+    try {
+      await addDoc(collection(db, "messages"), {
+        roomId,
+        sender: currentUser.username,
+        senderName: currentUser.displayName,
+        recipient: activeContact.username,
+        text,
+        createdAt: serverTimestamp(),
+      });
+    } catch (err) {
+      console.error("Send message error:", err);
+    }
   };
 
-  const handleClearChat = () => {
-    if (!activeContact) return;
-    setThreads((prev) => ({
-      ...prev,
-      [activeContact.id]: []
-    }));
+  const handleLogout = () => {
+    localStorage.removeItem("vibe_user");
+    setCurrentUser(null);
+    setContacts([]);
+    setActiveContact(null);
+    setMessages([]);
   };
 
-  const filteredContacts = contacts.filter(
-    (c) =>
-      c.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      c.handle.toLowerCase().includes(searchQuery.toLowerCase())
-  );
+  // --- ONBOARDING SCREEN ---
+  if (!currentUser) {
+    return (
+      <div className="auth-container">
+        <div className="auth-card">
+          <h1>Vibe Space</h1>
+          <p className="auth-subtitle">
+            Claim your @username to chat across any phone or network.
+          </p>
+          <form onSubmit={handleRegister} className="auth-form">
+            <input
+              type="text"
+              placeholder="Your Display Name (e.g. Alex)"
+              value={nameInput}
+              onChange={(e) => setNameInput(e.target.value)}
+              required
+            />
+            <input
+              type="text"
+              placeholder="Choose @username (e.g. alex256)"
+              value={usernameInput}
+              onChange={(e) => setUsernameInput(e.target.value)}
+              required
+            />
+            {authError && <p className="error-text">{authError}</p>}
+            <button type="submit" disabled={isRegistering}>
+              {isRegistering ? "Connecting..." : "Start Chatting"}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
 
+  // --- MAIN CHAT INTERFACE ---
   return (
-    <div className="app-shell">
-      <aside className="contacts-sidebar">
+    <div className="chat-layout">
+      {/* Sidebar: Profile + Save Contact + Contact List */}
+      <aside className="sidebar">
         <div className="sidebar-header">
-          <h3>Vibe Space</h3>
-          <button
-            type="button"
-            className="add-contact-toggle"
-            onClick={() => setShowAddForm((prev) => !prev)}
-            title="Add a person"
-          >
-            {showAddForm ? "×" : "+ New"}
+          <div>
+            <h2>{currentUser.displayName}</h2>
+            <span className="handle-badge">@{currentUser.username}</span>
+          </div>
+          <button onClick={handleLogout} className="logout-btn" title="Switch account">
+            Exit
           </button>
         </div>
 
-        {showAddForm && (
-          <form className="add-contact-form" onSubmit={handleAddContact}>
-            <input
-              type="text"
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              placeholder="Person's name (required)"
-              autoFocus
-            />
-            <input
-              type="text"
-              value={newHandle}
-              onChange={(e) => setNewHandle(e.target.value)}
-              placeholder="Phone, email, or @username"
-            />
-            <button type="submit">Save Contact</button>
-          </form>
-        )}
-
-        <div className="search-box">
+        <form onSubmit={handleAddContact} className="add-contact-form">
           <input
             type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search your contacts..."
+            placeholder="Add friend's @username..."
+            value={newContactHandle}
+            onChange={(e) => setNewContactHandle(e.target.value)}
           />
-        </div>
+          <button type="submit" disabled={isAddingContact}>
+            {isAddingContact ? "..." : "+ Save"}
+          </button>
+        </form>
+        {contactError && <p className="error-text sidebar-error">{contactError}</p>}
 
-        <div className="contacts-list">
-          {filteredContacts.length === 0 ? (
-            <p className="empty-sidebar-text">
-              {contacts.length === 0
-                ? "No contacts yet. Click + New above to add someone."
-                : "No matching contacts."}
+        <div className="contact-list">
+          {contacts.length === 0 ? (
+            <p className="empty-contacts">
+              No saved contacts yet. Share your handle{" "}
+              <strong>@{currentUser.username}</strong> with a friend on another phone,
+              or enter their @username above!
             </p>
           ) : (
-            filteredContacts.map((contact) => (
+            contacts.map((c) => (
               <div
-                key={contact.id}
+                key={c.username}
                 className={`contact-item ${
-                  contact.id === activeContact?.id ? "active" : ""
+                  activeContact?.username === c.username ? "active" : ""
                 }`}
-                onClick={() => setActiveContactId(contact.id)}
+                onClick={() => setActiveContact(c)}
               >
-                <div className="contact-avatar">
-                  {contact.name.charAt(0).toUpperCase()}
+                <div className="avatar">
+                  {c.displayName?.charAt(0).toUpperCase() || "?"}
                 </div>
-                <div className="contact-meta">
-                  <span className="contact-name">{contact.name}</span>
-                  <span className="contact-status">{contact.handle}</span>
+                <div className="contact-info">
+                  <div className="contact-name">{c.displayName}</div>
+                  <div className="contact-handle">@{c.username}</div>
                 </div>
-                <button
-                  type="button"
-                  className="delete-contact-btn"
-                  title={`Remove ${contact.name}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleDeleteContact(contact.id);
-                  }}
-                >
-                  ×
-                </button>
               </div>
             ))
           )}
         </div>
       </aside>
 
-      <main className="chat-container">
+      {/* Main Conversation Window */}
+      <main className="chat-main">
         {activeContact ? (
           <>
             <header className="chat-header">
-              <div>
-                <h2>{activeContact.name}</h2>
-                <span className="header-subtitle">{activeContact.handle}</span>
+              <div className="avatar">
+                {activeContact.displayName?.charAt(0).toUpperCase()}
               </div>
-              <button
-                type="button"
-                className="clear-chat-btn"
-                onClick={handleClearChat}
-              >
-                Clear Chat
-              </button>
+              <div>
+                <h3>{activeContact.displayName}</h3>
+                <span className="status-text">@{activeContact.username} • Live</span>
+              </div>
             </header>
 
-            <div className="messages-list">
-              {activeMessages.length === 0 ? (
-                <div className="empty-chat-state">
-                  <p>
-                    Start your conversation with{" "}
-                    <strong>{activeContact.name}</strong>.
-                  </p>
-                </div>
+            <div className="messages-area">
+              {messages.length === 0 ? (
+                <p className="empty-messages">
+                  Say hello to {activeContact.displayName}! Messages sync in real time.
+                </p>
               ) : (
-                activeMessages.map((msg) => (
-                  <div
-                    key={msg.id}
-                    className={`message-bubble ${
-                      msg.sender === "You" ? "sent" : "received"
-                    }`}
-                  >
-                    <div className="message-top">
-                      <span className="sender-name">{msg.sender}</span>
-                      {msg.time && (
-                        <span className="message-time">{msg.time}</span>
-                      )}
+                messages.map((msg) => {
+                  const isMine = msg.sender === currentUser.username;
+                  return (
+                    <div
+                      key={msg.id}
+                      className={`message-bubble ${isMine ? "mine" : "theirs"}`}
+                    >
+                      <p>{msg.text}</p>
                     </div>
-                    <p>{msg.text}</p>
-                  </div>
-                ))
+                  );
+                })
               )}
               <div ref={messagesEndRef} />
             </div>
 
-            <form className="chat-input-form" onSubmit={handleSendMessage}>
+            <form onSubmit={handleSendMessage} className="message-input-form">
               <input
                 type="text"
-                value={inputText}
-                onChange={(e) => setInputText(e.target.value)}
-                placeholder={`Write a message to ${activeContact.name}...`}
+                placeholder={`Message @${activeContact.username}...`}
+                value={messageText}
+                onChange={(e) => setMessageText(e.target.value)}
               />
               <button type="submit">Send</button>
             </form>
           </>
         ) : (
-          <div className="welcome-empty-screen">
-            <h2>Welcome to Vibe Space</h2>
-            <p>
-              Click <strong>+ New</strong> on the left to add any friend,
-              classmate, or colleague and start messaging.
-            </p>
-            <button
-              type="button"
-              className="primary-add-btn"
-              onClick={() => setShowAddForm(true)}
-            >
-              + Add Your First Contact
-            </button>
+          <div className="no-chat-selected">
+            <h3>Welcome to Vibe Space</h3>
+            <p>Save a contact by @username on the left to start messaging across devices.</p>
           </div>
         )}
       </main>
