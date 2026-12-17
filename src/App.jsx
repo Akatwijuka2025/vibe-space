@@ -1,229 +1,148 @@
 
-import React, { useRef, useState } from "react";
-import Chat from "./Chat.jsx";
+
+import { useEffect, useRef, useState } from "react";
+import { db } from "./firebase";
+import { startCallRoom } from "./webrtcCall";
+import Chat from "./Chat";
 
 export default function App() {
-  const fileInputRef = useRef(null);
-  const [avatarUrl, setAvatarUrl] = useState("");
-  const [displayName, setDisplayName] = useState("julius");
-  const [draftName, setDraftName] = useState("julius");
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [currentUser] = useState("julius2456");
+  const [activeChatUser, setActiveChatUser] = useState("alex256");
 
-  const [activeContact, setActiveContact] = useState("alex @alex256");
-  const [callMode, setCallMode] = useState(null); // null | "voice" | "video"
-  const [statusNote, setStatusNote] = useState("");
+  const [callStatus, setCallStatus] = useState("");
+  const [isVideoCall, setIsVideoCall] = useState(false);
+  const [callRoomId, setCallRoomId] = useState("");
 
-  const handleAvatarChange = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setAvatarUrl(URL.createObjectURL(file));
-  };
+  const callCleanupRef = useRef(null);
+  const localVideoRef = useRef(null);
+  const remoteVideoRef = useRef(null);
 
-  const handleSaveSettings = (e) => {
-    e.preventDefault();
-    if (draftName.trim()) {
-      setDisplayName(draftName.trim());
+  const endCall = () => {
+    if (typeof callCleanupRef.current === "function") {
+      callCleanupRef.current();
+      callCleanupRef.current = null;
     }
-    setIsSettingsOpen(false);
+    if (localVideoRef.current) localVideoRef.current.srcObject = null;
+    if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
+    setCallRoomId("");
+    setIsVideoCall(false);
+    setCallStatus("Call ended");
   };
 
-  const handleMessageClick = () => {
-    setCallMode(null);
-    setStatusNote(`Messaging ${activeContact}`);
+  const beginCall = async (videoEnabled) => {
+    if (!activeChatUser || !currentUser) return;
+
+    if (typeof callCleanupRef.current === "function") {
+      callCleanupRef.current();
+      callCleanupRef.current = null;
+    }
+
+    const roomId = [currentUser, activeChatUser].sort().join("_");
+    setCallRoomId(roomId);
+    setIsVideoCall(videoEnabled);
+    setCallStatus(
+      videoEnabled
+        ? `Video call started with ${activeChatUser}`
+        : `Voice call started with ${activeChatUser}`
+    );
+
+    try {
+      const cleanup = await startCallRoom(
+        db,
+        roomId,
+        videoEnabled,
+        localVideoRef,
+        remoteVideoRef,
+        (remoteStream) => {
+          if (remoteVideoRef.current && remoteStream) {
+            remoteVideoRef.current.srcObject = remoteStream;
+          }
+        }
+      );
+      callCleanupRef.current = cleanup;
+    } catch (err) {
+      console.error("Failed to start call:", err);
+      setCallStatus("Could not start call (check mic/camera or Firestore)");
+      setCallRoomId("");
+      setIsVideoCall(false);
+    }
   };
 
-  const handleVoiceCallClick = () => {
-    setCallMode("voice");
-    setStatusNote(`Voice call started with ${activeContact}`);
-  };
-
-  const handleVideoCallClick = () => {
-    setCallMode("video");
-    setStatusNote(`Video call started with ${activeContact}`);
-  };
-
-  const handleEndCall = () => {
-    setCallMode(null);
-    setStatusNote(`Call with ${activeContact} ended`);
-  };
+  useEffect(() => {
+    return () => {
+      if (typeof callCleanupRef.current === "function") {
+        callCleanupRef.current();
+        callCleanupRef.current = null;
+      }
+    };
+  }, []);
 
   return (
-    <div style={{ minHeight: "100vh", background: "#0b1120", color: "#f8fafc" }}>
-      <header
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: "12px",
-          padding: "10px 14px",
-          background: "#0f172a",
-          borderBottom: "1px solid #1e293b",
-          flexWrap: "wrap",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            title="Change profile picture"
-            style={{
-              width: "38px",
-              height: "38px",
-              borderRadius: "9999px",
-              overflow: "hidden",
-              cursor: "pointer",
-              border: "1px solid #334155",
-              background: "#2563eb",
-              color: "#fff",
-              fontWeight: 600,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-            }}
-          >
-            {avatarUrl ? (
-              <img
-                src={avatarUrl}
-                alt="Profile"
-                style={{ width: "100%", height: "100%", objectFit: "cover" }}
-              />
-            ) : (
-              <span>{(displayName || "J").charAt(0).toUpperCase()}</span>
-            )}
-          </button>
-
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/*"
-            onChange={handleAvatarChange}
-            hidden
-          />
-
-          <div>
-            <div style={{ fontWeight: 600 }}>{displayName}</div>
-            <div style={{ fontSize: "0.85rem", opacity: 0.75 }}>@julius2456</div>
-          </div>
+    <div className="vibe-app">
+      <header className="vibe-header">
+        <div>
+          <h2>Vibe Space</h2>
+          <small>
+            You: <strong>{currentUser}</strong> | Chatting with:{" "}
+            <strong>{activeChatUser}</strong>
+          </small>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setDraftName(displayName);
-            setIsSettingsOpen((prev) => !prev);
-          }}
-          style={{
-            padding: "6px 12px",
-            borderRadius: "6px",
-            cursor: "pointer",
-            background: "#1e293b",
-            color: "#f8fafc",
-            border: "1px solid #334155",
-          }}
-        >
-          Settings
-        </button>
-      </header>
-
-      {isSettingsOpen && (
-        <div
-          style={{
-            padding: "12px 14px",
-            background: "#111827",
-            borderBottom: "1px solid #1e293b",
-          }}
-        >
-          <form
-            onSubmit={handleSaveSettings}
-            style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}
+        <div>
+          <label htmlFor="contact-select">Contact: </label>
+          <select
+            id="contact-select"
+            value={activeChatUser}
+            onChange={(e) => setActiveChatUser(e.target.value)}
           >
-            <input
-              type="text"
-              value={draftName}
-              onChange={(e) => setDraftName(e.target.value)}
-              placeholder="Display name"
-              style={{ padding: "6px 8px", borderRadius: "4px", color: "#0f172a" }}
-            />
-            <button type="submit" style={{ padding: "6px 10px", cursor: "pointer" }}>
-              Save
-            </button>
-            {avatarUrl && (
-              <button
-                type="button"
-                onClick={() => setAvatarUrl("")}
-                style={{ padding: "6px 10px", cursor: "pointer" }}
-              >
-                Remove Photo
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setIsSettingsOpen(false)}
-              style={{ padding: "6px 10px", cursor: "pointer" }}
-            >
-              Close
-            </button>
-          </form>
-        </div>
-      )}
-
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: "10px",
-          padding: "8px 14px",
-          background: "#1e293b",
-          borderBottom: "1px solid #334155",
-          flexWrap: "wrap",
-        }}
-      >
-        <div style={{ fontSize: "0.9rem" }}>
-          <strong>Active Chat:</strong> {activeContact}
-          {statusNote ? ` — ${statusNote}` : ""}
+            <option value="alex256">alex256</option>
+            <option value="sam789">sam789</option>
+            <option value="mia101">mia101</option>
+          </select>
         </div>
 
-        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-          <button
-            type="button"
-            onClick={handleMessageClick}
-            style={{ padding: "5px 10px", borderRadius: "5px", cursor: "pointer" }}
-          >
-            Message
-          </button>
-          <button
-            type="button"
-            onClick={handleVoiceCallClick}
-            style={{ padding: "5px 10px", borderRadius: "5px", cursor: "pointer" }}
-          >
+        <div className="call-controls">
+          <button type="button" onClick={() => beginCall(false)}>
             Voice call
           </button>
-          <button
-            type="button"
-            onClick={handleVideoCallClick}
-            style={{ padding: "5px 10px", borderRadius: "5px", cursor: "pointer" }}
-          >
+          <button type="button" onClick={() => beginCall(true)}>
             Video call
           </button>
-          {callMode && (
-            <button
-              type="button"
-              onClick={handleEndCall}
-              style={{ padding: "5px 10px", borderRadius: "5px", cursor: "pointer" }}
-            >
-              End Call
+          {callRoomId && (
+            <button type="button" onClick={endCall}>
+              End call
             </button>
           )}
         </div>
-      </div>
+      </header>
+
+      {callStatus && <p className="call-status">{callStatus}</p>}
+
+      {callRoomId && (
+        <div className="video-grid">
+          <video
+            ref={localVideoRef}
+            autoPlay
+            muted
+            playsInline
+            style={{ width: isVideoCall ? "240px" : "0px", height: isVideoCall ? "180px" : "0px" }}
+          />
+          <video
+            ref={remoteVideoRef}
+            autoPlay
+            playsInline
+            style={{ width: isVideoCall ? "240px" : "0px", height: isVideoCall ? "180px" : "0px" }}
+          />
+        </div>
+      )}
 
       <Chat
-        displayName={displayName}
-        avatarUrl={avatarUrl}
-        callMode={callMode}
-        onSelectContact={setActiveContact}
+        currentUser={currentUser}
+        activeChatUser={activeChatUser}
+        onStartCall={beginCall}
       />
     </div>
   );
 }
+
+
