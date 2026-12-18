@@ -1,6 +1,6 @@
 
 
-import { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { db } from "./firebase";
 import { startCallRoom } from "./webrtcCall";
 import Chat from "./Chat";
@@ -14,10 +14,12 @@ export default function App() {
   const [callRoomId, setCallRoomId] = useState("");
 
   const callCleanupRef = useRef(null);
+  const callGenerationRef = useRef(0);
   const localVideoRef = useRef(null);
   const remoteVideoRef = useRef(null);
 
   const endCall = () => {
+    callGenerationRef.current += 1;
     if (typeof callCleanupRef.current === "function") {
       callCleanupRef.current();
       callCleanupRef.current = null;
@@ -32,6 +34,7 @@ export default function App() {
   const beginCall = async (videoEnabled) => {
     if (!activeChatUser || !currentUser) return;
 
+    const callGeneration = ++callGenerationRef.current;
     if (typeof callCleanupRef.current === "function") {
       callCleanupRef.current();
       callCleanupRef.current = null;
@@ -59,8 +62,13 @@ export default function App() {
           }
         }
       );
+      if (callGenerationRef.current !== callGeneration) {
+        cleanup();
+        return;
+      }
       callCleanupRef.current = cleanup;
     } catch (err) {
+      if (callGenerationRef.current !== callGeneration) return;
       console.error("Failed to start call:", err);
       setCallStatus("Could not start call (check mic/camera or Firestore)");
       setCallRoomId("");
@@ -70,6 +78,7 @@ export default function App() {
 
   useEffect(() => {
     return () => {
+      callGenerationRef.current += 1;
       if (typeof callCleanupRef.current === "function") {
         callCleanupRef.current();
         callCleanupRef.current = null;
