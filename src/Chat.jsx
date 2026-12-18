@@ -13,7 +13,11 @@ import { db } from "./firebase";
 
 export default function Chat({ currentUser, activeChatUser, onStartCall }) {
   const [messages, setMessages] = useState([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [text, setText] = useState("");
+  const [isSending, setIsSending] = useState(false);
+  const [sendError, setSendError] = useState("");
   const bottomRef = useRef(null);
 
   const chatId =
@@ -22,6 +26,10 @@ export default function Chat({ currentUser, activeChatUser, onStartCall }) {
       : "";
 
   useEffect(() => {
+    setMessages([]);
+    setLoadError("");
+    setSendError("");
+    setIsLoading(Boolean(chatId));
     if (!chatId) return;
 
     const messagesRef = collection(db, "chats", chatId, "messages");
@@ -35,9 +43,13 @@ export default function Chat({ currentUser, activeChatUser, onStartCall }) {
           ...doc.data(),
         }));
         setMessages(list);
+        setLoadError("");
+        setIsLoading(false);
       },
       (err) => {
         console.error("Chat listener error:", err);
+        setLoadError("Messages could not be loaded. Please try again.");
+        setIsLoading(false);
       }
     );
 
@@ -51,9 +63,10 @@ export default function Chat({ currentUser, activeChatUser, onStartCall }) {
   const handleSend = async (e) => {
     e.preventDefault();
     const trimmed = text.trim();
-    if (!trimmed || !chatId || !currentUser) return;
+    if (!trimmed || !chatId || !currentUser || isSending) return;
 
-    setText("");
+    setIsSending(true);
+    setSendError("");
     try {
       await addDoc(collection(db, "chats", chatId, "messages"), {
         text: trimmed,
@@ -61,8 +74,12 @@ export default function Chat({ currentUser, activeChatUser, onStartCall }) {
         recipient: activeChatUser,
         createdAt: serverTimestamp(),
       });
+      setText("");
     } catch (err) {
       console.error("Failed to send message:", err);
+      setSendError("Message could not be sent. Your draft is still here.");
+    } finally {
+      setIsSending(false);
     }
   };
 
@@ -83,7 +100,11 @@ export default function Chat({ currentUser, activeChatUser, onStartCall }) {
       </div>
 
       <div className="chat-messages">
-        {messages.length === 0 ? (
+        {loadError ? (
+          <p className="chat-error" role="alert">{loadError}</p>
+        ) : isLoading ? (
+          <p className="chat-empty">Loading messages...</p>
+        ) : messages.length === 0 ? (
           <p className="chat-empty">No messages yet. Say hi!</p>
         ) : (
           messages.map((msg) => (
@@ -109,9 +130,13 @@ export default function Chat({ currentUser, activeChatUser, onStartCall }) {
           value={text}
           onChange={(e) => setText(e.target.value)}
           placeholder={`Message ${activeChatUser}...`}
+          disabled={isSending}
         />
-        <button type="submit">Send</button>
+        <button type="submit" disabled={isSending || !text.trim()}>
+          {isSending ? "Sending..." : "Send"}
+        </button>
       </form>
+      {sendError && <p className="chat-error" role="alert">{sendError}</p>}
     </section>
   );
 }
